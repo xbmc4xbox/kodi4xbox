@@ -16,7 +16,7 @@
 #include "utils/log.h"
 
 #ifdef NXDK
-#include <pbgl.h>
+#include <pbkit/pbkit.h>
 #endif
 
 using namespace std::chrono_literals;
@@ -30,7 +30,19 @@ CRenderSystemGL::~CRenderSystemGL() = default;
 bool CRenderSystemGL::InitRenderSystem()
 {
 #ifdef _XBOX
-  pbgl_init(GL_TRUE);
+  if (m_bRenderCreated)
+    return true;
+  if (m_width <= 0 || m_height <= 0)
+    return false;
+  glContextInit(m_width, m_height);
+  // pbkit starts with culling enabled. nxdk-gles11 initializes its cached
+  // enable flags to false, so an initial glDisable alone does not reach the
+  // GPU. Force a transition to synchronize hardware with the GUI's state.
+  glEnable(GL_CULL_FACE);
+  glDisable(GL_CULL_FACE);
+  glEnable(GL_DEPTH_TEST);
+  glDisable(GL_DEPTH_TEST);
+  glSwapInterval(1);
 #endif
 
   m_maxTextureSize = 2048;
@@ -43,7 +55,8 @@ bool CRenderSystemGL::InitRenderSystem()
   const char* ver = reinterpret_cast<const char*>(glGetString(GL_VERSION));
   if (ver)
   {
-    sscanf(ver, "%d.%d", &m_RenderVersionMajor, &m_RenderVersionMinor);
+    if (sscanf(ver, "OpenGL ES %d.%d", &m_RenderVersionMajor, &m_RenderVersionMinor) != 2)
+      sscanf(ver, "OpenGL ES-CM %d.%d", &m_RenderVersionMajor, &m_RenderVersionMinor);
     m_RenderVersion = ver;
   }
 
@@ -71,22 +84,14 @@ bool CRenderSystemGL::InitRenderSystem()
   if (tmpRenderer)
     m_RenderRenderer = tmpRenderer;
 
-  // grab our capabilities
-  if (IsExtSupported("GL_EXT_texture_compression_s3tc"))
-    m_renderCaps |= RENDER_CAPS_DXT;
-
-  if (IsExtSupported("GL_ARB_texture_non_power_of_two"))
-  {
-    m_renderCaps |= RENDER_CAPS_NPOT;
-    if (m_renderCaps & RENDER_CAPS_DXT)
-      m_renderCaps |= RENDER_CAPS_DXT_NPOT;
-  }
+  // Keep power-of-two allocation: limited NPOT textures cannot be mipmapped.
+  // Compressed texture uploads are not implemented by nxdk-gles11 yet.
 
   m_bRenderCreated = true;
 
   CGUITextureGL::Register();
 
-  return true;
+  return ResetRenderSystem(m_width, m_height);
 }
 
 bool CRenderSystemGL::ResetRenderSystem(int width, int height)
@@ -120,38 +125,20 @@ bool CRenderSystemGL::ResetRenderSystem(int width, int height)
   glMatrixTexture->LoadIdentity();
   glMatrixTexture.Load();
 
-  if (IsExtSupported("GL_ARB_multitexture"))
+  // Multitexture is core in GLES 1.1. Reset every fixed-function unit.
+  GLint maxtex = 1;
+  glGetIntegerv(GL_MAX_TEXTURE_UNITS, &maxtex);
+  for (GLint i = 0; i < maxtex; ++i)
   {
-    //clear error flags
-    ResetGLErrors();
-
-    GLint maxtex;
-    glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &maxtex);
-
-    //some sanity checks
-    GLenum error = glGetError();
-    if (error != GL_NO_ERROR)
-    {
-      CLog::Log(LOGERROR, "ResetRenderSystem() GL_MAX_TEXTURE_IMAGE_UNITS returned error {}",
-                (int)error);
-      maxtex = 3;
-    }
-    else if (maxtex < 1 || maxtex > 32)
-    {
-      CLog::Log(LOGERROR,
-                "ResetRenderSystem() GL_MAX_TEXTURE_IMAGE_UNITS returned invalid value {}",
-                (int)maxtex);
-      maxtex = 3;
-    }
-
-    //reset texture matrix for all textures
-    for (GLint i = 0; i < maxtex; i++)
-    {
-      glActiveTexture(GL_TEXTURE0 + i);
-      glMatrixTexture.Load();
-    }
-    glActiveTexture(GL_TEXTURE0);
+    glActiveTexture(GL_TEXTURE0 + i);
+    glMatrixTexture.Load();
+    glDisable(GL_TEXTURE_2D);
+    glClientActiveTexture(GL_TEXTURE0 + i);
+    glDisableClientState(GL_TEXTURE_COORD_ARRAY);
   }
+  glActiveTexture(GL_TEXTURE0);
+  glClientActiveTexture(GL_TEXTURE0);
+  glEnable(GL_TEXTURE_2D);
 
   glBlendFunc(GL_SRC_ALPHA, GL_ONE);
   glEnable(GL_BLEND);          // Turn Blending On
@@ -162,10 +149,13 @@ bool CRenderSystemGL::ResetRenderSystem(int width, int height)
 
 bool CRenderSystemGL::DestroyRenderSystem()
 {
+  if (!m_bRenderCreated)
+    return true;
+  glFinish();
   m_bRenderCreated = false;
 
 #ifdef _XBOX
-  pbgl_shutdown();
+  pb_kill();
 #endif
   return true;
 }
@@ -235,10 +225,10 @@ void CRenderSystemGL::CaptureStateBlock()
   glMatrixTexture.Push();
 
   glDisable(GL_SCISSOR_TEST); // fixes FBO corruption on Macs
-  glActiveTexture(GL_TEXTURE0_ARB);
+  glActiveTexture(GL_TEXTURE0);
   glDisable(GL_TEXTURE_2D);
   glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
-  glColor3f(1.0, 1.0, 1.0);
+  glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
 }
 
 void CRenderSystemGL::ApplyStateBlock()
@@ -252,7 +242,7 @@ void CRenderSystemGL::ApplyStateBlock()
   glMatrixModview.PopLoad();
   glMatrixTexture.PopLoad();
 
-  glActiveTexture(GL_TEXTURE0_ARB);
+  glActiveTexture(GL_TEXTURE0);
   glEnable(GL_TEXTURE_2D);
   glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
   glEnable(GL_BLEND);
@@ -293,36 +283,10 @@ void CRenderSystemGL::Project(float &x, float &y, float &z)
 
 void CRenderSystemGL::CalculateMaxTexturesize()
 {
-#ifdef _XBOX
-  m_maxTextureSize = 2048;
-#else
-  GLint width = 256;
-
-  // reset any previous GL errors
-  ResetGLErrors();
-
-  // max out at 2^(8+8)
-  for (int i = 0 ; i<8 ; i++)
-  {
-    glTexImage2D(GL_PROXY_TEXTURE_2D, 0, GL_RGBA, width, width, 0, GL_BGRA,
-                 GL_UNSIGNED_BYTE, NULL);
-    glGetTexLevelParameteriv(GL_PROXY_TEXTURE_2D, 0, GL_TEXTURE_WIDTH,
-                             &width);
-
-    // GMA950 on OS X sets error instead
-    if (width == 0 || (glGetError() != GL_NO_ERROR) )
-      break;
-
-    m_maxTextureSize = width;
-    width *= 2;
-    if (width > 65536) // have an upper limit in case driver acts stupid
-    {
-      CLog::Log(LOGERROR, "GL: Could not determine maximum texture width, falling back to 2048");
-      m_maxTextureSize = 2048;
-      break;
-    }
-  }
-#endif
+  GLint maxSize = 0;
+  glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxSize);
+  if (maxSize > 0)
+    m_maxTextureSize = maxSize;
 
   CLog::Log(LOGINFO, "GL: Maximum texture width: {}", m_maxTextureSize);
 }

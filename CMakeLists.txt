@@ -74,6 +74,7 @@ add_definitions(
   -DXBOX # SDL
   -DMEMP_NUM_NETBUF=6 # lwip
   -DMEMP_NUM_NETCONN=6 # lwip
+  # Select Kodi's fixed-function paths; Xbox uses GLES 1.1 headers.
   -DHAS_GL
 )
 
@@ -841,19 +842,16 @@ set(CROSSGUID_TESTS OFF CACHE BOOL "Disablee crossguid tests")
 FetchContent_MakeAvailable(crossguid)
 target_link_libraries(xbmc PRIVATE crossguid)
 
-# Bring in pbgl
-message(STATUS "Downloading pbgl")
+# Native GLES 1.1 fixed-function renderer (no desktop GL wrapper).
 FetchContent_Declare(
-  pbgl
-  GIT_REPOSITORY https://github.com/fgsfdsfgs/pbgl.git
-  GIT_TAG        017ab17c4530bf3e2ad446a50de9b18ea6011548
+  nxdk_gles11
+  GIT_REPOSITORY https://github.com/Ryzee119/nxdk-gles11.git
+  GIT_TAG        8e451fa77faa35da45e44a469efa7e90a2675890
   GIT_PROGRESS TRUE
 )
-if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-  add_definitions(-DPBGL_DEBUG)
-endif()
-FetchContent_MakeAvailable(pbgl)
-target_link_libraries(xbmc PRIVATE pbgl)
+set(NXDK_GLES11_WITH_GL4ES OFF CACHE BOOL "Use native GLES 1.1" FORCE)
+FetchContent_MakeAvailable(nxdk_gles11)
+target_link_libraries(xbmc PRIVATE GLESv1_CM)
 
 # Bring in freetype
 message(STATUS "Downloading freetype")

@@ -13,9 +13,9 @@
 #include "settings/DisplaySettings.h"
 #include "windowing/GraphicContext.h"
 #include "windowing/WindowSystemFactory.h"
+#include "utils/log.h"
 
 #include <hal/video.h>
-#include <pbgl.h>
 
 #include <SDL.h>
 
@@ -32,7 +32,7 @@ std::unique_ptr<CWinSystemBase> CWinSystemXboxGL::CreateWinSystem()
 void CWinSystemXboxGL::PresentRenderImpl(bool rendered)
 {
   if (rendered)
-    pbgl_swap_buffers();
+    glFlipNV2A();
 }
 
 bool CWinSystemXboxGL::CreateNewWindow(const std::string& name, bool fullScreen, RESOLUTION_INFO& res)
@@ -45,12 +45,23 @@ bool CWinSystemXboxGL::CreateNewWindow(const std::string& name, bool fullScreen,
 
 bool CWinSystemXboxGL::SetFullScreen(bool fullScreen, RESOLUTION_INFO& res, bool blankOtherDisplays)
 {
-  // Xbox is always fullscreen
-  m_nWidth      = res.iWidth;
-  m_nHeight     = res.iHeight;
+  // nxdk-gles11 currently has no context resize API. Changing the video mode
+  // underneath its pbkit buffers would leave stale render targets.
+  if (m_bRenderCreated && (res.iWidth != m_nWidth || res.iHeight != m_nHeight))
+  {
+    CLog::Log(LOGERROR, "GLES 1.1: changing display resolution requires a restart");
+    return false;
+  }
 
-  XVideoSetMode(m_nWidth, m_nHeight, 32, REFRESH_DEFAULT);
-  CRenderSystemGL::ResetRenderSystem(m_nWidth, m_nHeight);
+  if (!m_bRenderCreated)
+  {
+    if (!XVideoSetMode(res.iWidth, res.iHeight, 32, REFRESH_DEFAULT))
+      return false;
+    m_nWidth = m_width = res.iWidth;
+    m_nHeight = m_height = res.iHeight;
+  }
+  else
+    return CRenderSystemGL::ResetRenderSystem(m_nWidth, m_nHeight);
 
   return true;
 }

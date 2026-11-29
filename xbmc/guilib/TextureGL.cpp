@@ -52,6 +52,11 @@ void CGLTexture::LoadToGPU()
     // nothing to load - probably same image (no change)
     return;
   }
+  if (m_format & XB_FMT_DXT_MASK)
+  {
+    CLog::Log(LOGERROR, "GLES 1.1: compressed texture uploads are unsupported");
+    return;
+  }
   if (m_texture == 0)
   {
     // Have OpenGL generate a texture object handle for us
@@ -66,7 +71,7 @@ void CGLTexture::LoadToGPU()
   if (IsMipmapped())
   {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-#ifndef HAS_GLES
+#if !defined(HAS_GLES) && !defined(_XBOX)
     // Lower LOD bias equals more sharpness, but less smooth animation
     glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_LOD_BIAS, -0.5f);
     glTexParameteri(GL_TEXTURE_2D, GL_GENERATE_MIPMAP, GL_TRUE);
@@ -161,6 +166,9 @@ void CGLTexture::LoadToGPU()
     case XB_FMT_RGBA8:
       internalformat = pixelformat = GL_RGBA;
       break;
+    case XB_FMT_A8:
+      internalformat = pixelformat = GL_ALPHA;
+      break;
     case XB_FMT_RGB8:
       internalformat = pixelformat = GL_RGB;
       break;
@@ -184,12 +192,13 @@ void CGLTexture::LoadToGPU()
       }
       break;
   }
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
   glTexImage2D(GL_TEXTURE_2D, 0, internalformat, m_textureWidth, m_textureHeight, 0,
     pixelformat, GL_UNSIGNED_BYTE, m_pixels);
 
   if (IsMipmapped())
   {
-    glGenerateMipmap(GL_TEXTURE_2D);
+    glGenerateMipmapOES(GL_TEXTURE_2D);
   }
 
 #endif

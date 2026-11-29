@@ -46,8 +46,8 @@ protected:
   virtual void PresentRenderImpl(bool rendered) = 0;
   void CalculateMaxTexturesize();
 
-  int m_width;
-  int m_height;
+  int m_width{0};
+  int m_height{0};
 
   std::string m_RenderExtensions;
 
